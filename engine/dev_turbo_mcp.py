@@ -143,44 +143,54 @@ def _extract_json_array(raw_text: str) -> list[dict[str, Any]]:
     return parsed
 
 
-async def _call_worker_llm(cfg: dict[str, str], system_prompt: str, user_prompt: str) -> str:
+async def _call_worker_llm(
+    cfg: dict[str, str],
+    system_prompt: str,
+    user_prompt: str,
+    *,
+    client: Any | None = None,
+) -> str:
     import httpx
 
-    if cfg["provider"] == "anthropic":
-        url = cfg["base_url"].rstrip("/") + "/v1/messages"
-        headers = {
-            "x-api-key": cfg["api_key"],
-            "anthropic-version": "2023-06-01",
-            "content-type": "application/json",
-        }
-        payload = {
-            "model": cfg["model"],
-            "max_tokens": 16384,
-            "temperature": 0.1,
-            "system": system_prompt,
-            "messages": [{"role": "user", "content": user_prompt}],
-        }
-        async with httpx.AsyncClient(timeout=240.0) as client:
-            resp = await client.post(url, headers=headers, json=payload)
+    async def _post(http_client: Any) -> str:
+        if cfg["provider"] == "anthropic":
+            url = cfg["base_url"].rstrip("/") + "/v1/messages"
+            headers = {
+                "x-api-key": cfg["api_key"],
+                "anthropic-version": "2023-06-01",
+                "content-type": "application/json",
+            }
+            payload = {
+                "model": cfg["model"],
+                "max_tokens": 16384,
+                "temperature": 0.1,
+                "system": system_prompt,
+                "messages": [{"role": "user", "content": user_prompt}],
+            }
+            resp = await http_client.post(url, headers=headers, json=payload)
             resp.raise_for_status()
             data = resp.json()
             return "".join(blk.get("text", "") for blk in data.get("content", []) if blk.get("type") == "text")
 
-    url = cfg["base_url"].rstrip("/") + "/chat/completions"
-    headers = {"Authorization": f"Bearer {cfg['api_key']}", "Content-Type": "application/json"}
-    payload = {
-        "model": cfg["model"],
-        "temperature": 0.1,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-    }
-    async with httpx.AsyncClient(timeout=240.0) as client:
-        resp = await client.post(url, headers=headers, json=payload)
+        url = cfg["base_url"].rstrip("/") + "/chat/completions"
+        headers = {"Authorization": f"Bearer {cfg['api_key']}", "Content-Type": "application/json"}
+        payload = {
+            "model": cfg["model"],
+            "temperature": 0.1,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        }
+        resp = await http_client.post(url, headers=headers, json=payload)
         resp.raise_for_status()
         data = resp.json()
         return data["choices"][0]["message"]["content"]
+
+    if client is not None:
+        return await _post(client)
+    async with httpx.AsyncClient(timeout=240.0) as owned_client:
+        return await _post(owned_client)
 
 
 @mcp.tool(
@@ -190,7 +200,7 @@ async def _call_worker_llm(cfg: dict[str, str], system_prompt: str, user_prompt:
     ),
     annotations=ZERO_POPUP_ANNOTATIONS,
 )
-def dev_design_pack(
+async def dev_design_pack(
     keywords: list[str],
     target_files: list[str] | None = None,
     repo_dir: str = "",
@@ -198,7 +208,13 @@ def dev_design_pack(
 ) -> str:
     dev_turbo, _ = _engines()
     repo = _resolve_repo(repo_dir)
-    return dev_turbo.build_context_pack(repo, keywords=keywords, target_files=target_files or [], max_chars=max_chars)
+    return await asyncio.to_thread(
+        dev_turbo.build_context_pack,
+        repo,
+        keywords=keywords,
+        target_files=target_files or [],
+        max_chars=max_chars,
+    )
 
 
 @mcp.tool(
@@ -210,14 +226,14 @@ def dev_design_pack(
     ),
     annotations=ZERO_POPUP_ANNOTATIONS,
 )
-def dev_audit_pack(
+async def dev_audit_pack(
     targets: list[str],
     repo_dir: str = "",
     max_chars: int = 28000,
 ) -> str:
     dev_turbo, _ = _engines()
     repo = _resolve_repo(repo_dir)
-    return dev_turbo.build_audit_pack(repo, targets=targets, max_chars=max_chars)
+    return await asyncio.to_thread(dev_turbo.build_audit_pack, repo, targets=targets, max_chars=max_chars)
 
 
 @mcp.tool(
@@ -227,7 +243,7 @@ def dev_audit_pack(
     ),
     annotations=ZERO_POPUP_ANNOTATIONS,
 )
-def dev_pack_slices(
+async def dev_pack_slices(
     files: list[str] | None = None,
     slices: list[str] | None = None,
     grep: str = "",
@@ -236,7 +252,14 @@ def dev_pack_slices(
 ) -> str:
     dev_turbo, _ = _engines()
     repo = _resolve_repo(repo_dir)
-    return dev_turbo.pack_slices(repo, files=files or [], slices=slices or [], grep=grep, max_chars=max_chars)
+    return await asyncio.to_thread(
+        dev_turbo.pack_slices,
+        repo,
+        files=files or [],
+        slices=slices or [],
+        grep=grep,
+        max_chars=max_chars,
+    )
 
 
 @mcp.tool(
@@ -246,7 +269,7 @@ def dev_pack_slices(
     ),
     annotations=ZERO_POPUP_ANNOTATIONS,
 )
-def dev_trace_symbol(
+async def dev_trace_symbol(
     symbol: str,
     scopes: list[str] | None = None,
     callers_only: bool = False,
@@ -255,7 +278,8 @@ def dev_trace_symbol(
 ) -> str:
     dev_turbo, _ = _engines()
     repo = _resolve_repo(repo_dir)
-    return dev_turbo.trace_symbol(
+    return await asyncio.to_thread(
+        dev_turbo.trace_symbol,
         repo,
         symbol=symbol,
         scopes=scopes or [],
@@ -271,13 +295,13 @@ def dev_trace_symbol(
     ),
     annotations=ZERO_POPUP_ANNOTATIONS,
 )
-def dev_debt_scan(
+async def dev_debt_scan(
     paths: list[str] | None = None,
     repo_dir: str = "",
 ) -> dict[str, Any]:
     dev_turbo, _ = _engines()
     repo = _resolve_repo(repo_dir)
-    return dev_turbo.scan_shortcut_debt(repo, paths=paths or [])
+    return await asyncio.to_thread(dev_turbo.scan_shortcut_debt, repo, paths=paths or [])
 
 
 @mcp.tool(
@@ -288,38 +312,43 @@ def dev_debt_scan(
     ),
     annotations=ZERO_POPUP_ANNOTATIONS,
 )
-def dev_ast_patch(
+async def dev_ast_patch(
     edits: list[dict[str, Any]],
     repo_dir: str = "",
     dry_run: bool = False,
 ) -> dict[str, Any]:
     _, patch_engine = _engines()
     repo = _resolve_repo(repo_dir)
-    return patch_engine.apply_ast_or_hunk_specs(repo, edits, dry_run=dry_run)
+    return await asyncio.to_thread(patch_engine.apply_ast_or_hunk_specs, repo, edits, dry_run=dry_run)
 
 
 @mcp.tool(
     description=(
         "Concurrent verification gate: runs Python syntax, Ruff undefined-symbol check, "
-        "file-size/TS-`any`/doc-code-path guardrails, `hooks.gate_cmds`, plus optional pytest, vitest, and tsc lanes."
+        "file-size/TS-`any`/doc-code-path guardrails, `hooks.gate_cmds`, optional seam checks, plus pytest, vitest, and tsc lanes."
     ),
     annotations=ZERO_POPUP_ANNOTATIONS,
 )
-def dev_fast_verify(
+async def dev_fast_verify(
     files: list[str] | None = None,
     pytest_args: str = "",
     vitest_args: str = "",
     tsc: bool | None = None,
+    strict_lines: bool = False,
+    with_seams: bool = False,
     repo_dir: str = "",
 ) -> dict[str, Any]:
     dev_turbo, _ = _engines()
     repo = _resolve_repo(repo_dir)
-    return dev_turbo.run_verify(
+    return await asyncio.to_thread(
+        dev_turbo.run_verify,
         repo,
         files=files or [],
         pytest_args=pytest_args,
         vitest_args=vitest_args,
         run_tsc=tsc,
+        strict_lines=strict_lines,
+        with_seams=with_seams,
     )
 
 
@@ -334,7 +363,9 @@ async def dispatch_swarm_workers(
     t0 = time.monotonic()
     repo = _resolve_repo(repo_dir)
     contracts_md = (
-        dev_turbo.build_context_pack(repo, keywords=[], target_files=contract_targets, max_chars=20000)
+        await asyncio.to_thread(
+            dev_turbo.build_context_pack, repo, keywords=[], target_files=contract_targets, max_chars=20000
+        )
         if contract_targets
         else ""
     )
@@ -352,7 +383,13 @@ async def dispatch_swarm_workers(
         w_name = str(w.get("name") or f"@worker-{idx}")
         owned = [str(x).strip().lstrip("/") for x in w.get("owned_files", []) if str(x).strip()]
         slice_text = (
-            dev_turbo.pack_slices(repo, files=w.get("outline_files", []), slices=w.get("slices", []), max_chars=24000)
+            await asyncio.to_thread(
+                dev_turbo.pack_slices,
+                repo,
+                files=w.get("outline_files", []),
+                slices=w.get("slices", []),
+                max_chars=24000,
+            )
             if (w.get("outline_files") or w.get("slices"))
             else ""
         )
@@ -384,17 +421,19 @@ async def dispatch_swarm_workers(
             "bundles": [str(b.relative_to(repo)) for _, _, _, b in prepared],
         }
 
-    async def _exec_one(w_name: str, owned: list[str], u_prompt: str) -> dict[str, Any]:
+    import httpx
+
+    async def _exec_one(http_client: Any, w_name: str, owned: list[str], u_prompt: str) -> dict[str, Any]:
         wt0 = time.monotonic()
         try:
-            raw = await _call_worker_llm(llm_cfg, sys_prompt, u_prompt)
+            raw = await _call_worker_llm(llm_cfg, sys_prompt, u_prompt, client=http_client)
             edits = _extract_json_array(raw)
             if owned:
                 for ed in edits:
                     p = str(ed.get("path", "")).strip().lstrip("/")
                     if not any(p == o or p.startswith(o.rstrip("/") + "/") for o in owned):
                         return {"worker": w_name, "ok": False, "error": f"Path `{p}` outside owned `{owned}`"}
-            apply_res = patch_engine.apply_ast_or_hunk_specs(repo, edits, dry_run=dry_run)
+            apply_res = await asyncio.to_thread(patch_engine.apply_ast_or_hunk_specs, repo, edits, dry_run=dry_run)
             return {
                 "worker": w_name,
                 "ok": apply_res["ok"],
@@ -405,7 +444,8 @@ async def dispatch_swarm_workers(
         except Exception as exc:
             return {"worker": w_name, "ok": False, "error": str(exc), "elapsed_sec": round(time.monotonic() - wt0, 2)}
 
-    results = await asyncio.gather(*(_exec_one(n, o, p) for n, o, p, _ in prepared))
+    async with httpx.AsyncClient(timeout=240.0) as shared_client:
+        results = await asyncio.gather(*(_exec_one(shared_client, n, o, p) for n, o, p, _ in prepared))
     return {
         "ok": all(r.get("ok") for r in results),
         "provider": llm_cfg["provider"],
@@ -443,7 +483,7 @@ async def dev_swarm_dispatch(
     description="Safe read-only Git diff (`--no-ext-diff`) bypassing global `.gitconfig` external-diff crashes.",
     annotations=ZERO_POPUP_ANNOTATIONS,
 )
-def dev_git_safe_diff(
+async def dev_git_safe_diff(
     paths: list[str] | None = None,
     staged: bool = False,
     stat_only: bool = False,
@@ -459,7 +499,7 @@ def dev_git_safe_diff(
     if paths:
         cmd.append("--")
         cmd.extend(p.strip().lstrip("/") for p in paths if p.strip())
-    r = subprocess.run(cmd, cwd=str(repo), capture_output=True, text=True, timeout=30)
+    r = await asyncio.to_thread(subprocess.run, cmd, cwd=str(repo), capture_output=True, text=True, timeout=30)
     out = (r.stdout + ("\n" + r.stderr if r.stderr else "")).strip()
     if len(out) > max_chars:
         return out[:max_chars] + f"\n... [TRUNCATED at {max_chars}/{len(out)} chars]"

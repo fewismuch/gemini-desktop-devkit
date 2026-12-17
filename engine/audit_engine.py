@@ -538,6 +538,8 @@ def _collect_ts_imports_and_events(
             rg_bin,
             "--no-filename",
             "-o",
+            "--glob",
+            "*.{ts,tsx,js,jsx}",
             r"(?:from\s+['\"][^'\"]+['\"]|import\(\s*['\"][^'\"]+['\"]\s*\)|addEventListener\(\s*['\"][^'\"]+['\"])",
         ]
         for ig in ignore_dirs:

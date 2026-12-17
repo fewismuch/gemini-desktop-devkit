@@ -315,3 +315,44 @@ def test_swarm_ctl_lifecycle_and_board_rendering(tmp_path: pathlib.Path, monkeyp
         monkeypatch.delenv(k, raising=False)
     assert swarm_ctl.main(["dispatch", "--repo", str(tmp_path), "--spec-json", str(spec_file)]) == 0
     assert (tmp_path / ".tmp_agent" / "swarm_bundles" / "_be.md").is_file()
+
+
+def test_strict_lines_with_seams_compact_and_design_bundle(tmp_path: pathlib.Path, capsys) -> None:
+    _seed_sample_repo(tmp_path)
+    # Seed ignored node_modules to verify pruned repo map ignores it
+    nm = tmp_path / "src" / "node_modules" / "pkg"
+    nm.mkdir(parents=True)
+    (nm / "junk.js").write_text("export const x = 1;\n", "utf-8")
+
+    cfg = dev_turbo.load_devkit_config(tmp_path)
+    repo_map = dev_turbo.build_repo_map(tmp_path, cfg)
+    assert "| `src/` |" in repo_map
+    assert "| 2 |" in repo_map  # only math_ops.py and types.ts, not node_modules/pkg/junk.js
+
+    # Verify CLI --strict-lines --with-seams --compact passes cleanly
+    rc = dev_turbo.main(
+        ["verify", "--repo", str(tmp_path), "--strict-lines", "--with-seams", "--compact", "src/math_ops.py"]
+    )
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert out.startswith("OK (")
+    assert "seams=ok" in out
+
+    # Verify --strict-lines enforces max_new_file_lines even when monolith_baseline lists a higher cap
+    (tmp_path / "baseline.json").write_text(json.dumps({"files": {"src/big.py": 50}}), "utf-8")
+    (tmp_path / ".gemini-devkit.json").write_text(
+        json.dumps({"guardrails": {"max_new_file_lines": 5, "monolith_baseline": "baseline.json"}}),
+        "utf-8",
+    )
+    (tmp_path / "src" / "big.py").write_text("x = 1\n" * 10, "utf-8")
+    assert dev_turbo.run_verify(tmp_path, files=["src/big.py"], strict_lines=False)["ok"] is True
+    strict_res = dev_turbo.run_verify(tmp_path, files=["src/big.py"], strict_lines=True)
+    assert strict_res["ok"] is False
+    assert any("exceeds guardrail cap 5" in i for i in strict_res["issues"])
+
+    # Verify one-shot design-bundle runs ctx + preflight + freeze concurrently
+    bundle = dev_turbo.build_design_bundle(tmp_path, keywords=["math"], target_files=["src/math_ops.py", "src/types.ts"])
+    assert "DEV-TURBO DESIGN BUNDLE" in bundle
+    assert "Design Preflight Deterministic Fact Table" in bundle
+    assert "Wave 0.5 Locked Call-Signatures" in bundle
+

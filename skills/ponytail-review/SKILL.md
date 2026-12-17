@@ -15,12 +15,13 @@ Review uncommitted changes, a commit, a PR, **or a `docs/design/` blueprint (Sta
 ## Steps
 
 1. **Build the Deterministic 3-Hop Review Pack (`RequiresNetworkAccess: false`)**:
-   - Load `scripts/build_3hop_review_pack.py` and `references/redteam-6classes-and-format.md` via `get_skill_resources` (plus `fast-file-ops`'s `scripts/verify_seams_and_gates.py` for Code Review Mode).
-   - Stage and run offline:
+   - Load `references/redteam-6classes-and-format.md` via `get_skill_resources`.
+   - **Fast Path (Preferred — 1 Command, Zero Script-Staging Roundtrips)**:
      - **Code Review Mode**:
-       `python3 "$GEMINI_WORKSPACE_DIR/build_3hop_review_pack.py" --repo <repo_root> --seam-script "$GEMINI_WORKSPACE_DIR/verify_seams_and_gates.py" --out "$GEMINI_WORKSPACE_DIR/review_3hop.md"`
+       `python3 <devkit>/engine/dev_turbo.py review-pack --repo <repo_root> --out "$GEMINI_WORKSPACE_DIR/review_3hop.md"`
      - **Spec Review Mode (Stage 1.5)**:
-       `python3 "$GEMINI_WORKSPACE_DIR/build_3hop_review_pack.py" --repo <repo_root> --spec <docs/design/path_or_dir> --out "$GEMINI_WORKSPACE_DIR/review_3hop_spec.md"`
+       `python3 <devkit>/engine/dev_turbo.py review-pack --repo <repo_root> --spec <docs/design/path_or_dir> --out "$GEMINI_WORKSPACE_DIR/review_3hop_spec.md"`
+   - **Fallback (only when `<devkit>/engine/dev_turbo.py` is unavailable)**: Load `scripts/build_3hop_review_pack.py` (and `fast-file-ops`'s `scripts/verify_seams_and_gates.py` for Code Review Mode) via `get_skill_resources`, stage to `$GEMINI_WORKSPACE_DIR/`, and run offline.
    - Automatically packs diffs/blueprints, exact file line counts, `api_permission_map.py` (`SENSITIVE_READ_RULES` / `ENFORCE_RULES`) hits, sibling routers, upstream callers, affected test files, and AST signatures of unowned downstream host callees.
 
 2. **Verify Deep 3-Hop Sinks & Target Load ($N_{\text{target}}$)**:

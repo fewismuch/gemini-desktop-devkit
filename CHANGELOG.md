@@ -2,6 +2,20 @@
 
 All notable changes to `gemini-desktop-devkit` are documented in this file.
 
+## [1.6.0] - 2026-12-16
+
+### Changed — Task Mode Speed Optimization: Compound CLI, Parallel Gates, Async MCP & S/M/L Fast-Track
+- **Single-Command Compound CLI Eliminating Script-Staging Roundtrips (`engine/dev_turbo.py`)**:
+  - Added direct/compound subcommands (`design-bundle`, `preflight`, `freeze`, `seam-check`, `review-pack`) that invoke the 4 bundled Skill scripts directly from disk without `get_skill_resources` -> `write_to_file` -> `run_command` LLM roundtrips (`design-bundle` runs `ctx` + `design_preflight.py` + `freeze_signatures.py` concurrently).
+  - Fixed `--strict-lines` support in `dev_turbo.py verify` and added `--with-seams`, `--base`, and `--compact` (concise 1-line summary on pass to cut LLM input tokens and TTFT).
+- **Local Engine I/O & Concurrency Acceleration (`engine/dev_turbo.py`, `engine/audit_engine.py`, `engine/dev_turbo_mcp.py`)**:
+  - Switched `list_repo_files()` to prefer `rg --files` with a 5-second TTL cache, added `(path, mtime_ns, size)` caching to `outline_file()`, and replaced unpruned `child.rglob("*")` in `build_repo_map()` with single-pass pruned counting.
+  - Parallelized `hooks.gate_cmds` and optional `seams` lane inside `run_verify()`'s `ThreadPoolExecutor` alongside `static` / `pytest` / `vitest` / `tsc` / `verify_cmd`.
+  - Scoped `audit_engine.py`'s `_collect_ts_imports_and_events()` `rg` scan with `--glob *.{ts,tsx,js,jsx}`.
+  - Converted all 8 synchronous `@mcp.tool` handlers in `dev_turbo_mcp.py` to `async def` + `asyncio.to_thread`, added `strict_lines` / `with_seams` pass-through to `dev_fast_verify`, and shared a single `httpx.AsyncClient` across concurrent swarm workers.
+- **Skill Fast-Path Routing & S/M/L Tiering (`skills/*/SKILL.md`)**:
+  - Updated `fast-file-ops`, `design-fast`, `ponytail-review`, `run-workflow`, and `antigravity-swarm` to prefer single-command `dev_turbo.py` invocations first (falling back to `get_skill_resources` only when `dev_turbo.py` is absent), and added S-tier (`<= 3` files) fast-track rules skipping heavy ceremony.
+
 ## [1.5.0] - 2026-12-14
 
 ### Added — Stage 1.5 Spec Red-Team Gate, `design_preflight.py`, ORM/SSOT Seam Checks & Cold-Start Audit

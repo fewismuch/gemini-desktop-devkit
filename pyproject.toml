@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gemini-desktop-devkit"
-version = "1.5.0"
-description = "Universal fast development engine, 13 global skills (7 multi-file skills with 4 deterministic Python 3.9+ preflight/freeze/seam-gate/3-hop-review scripts, Stage 1.5 spec red-team gate & cold-start independent audit), 9-tool zero-popup MCP suite, and CUA/manual installer for macOS Gemini.app."
+version = "1.6.0"
+description = "Universal fast development engine, 13 global skills (7 multi-file skills with single-command compound CLI acceleration, S/M/L fast-track tiering, Stage 1.5 spec red-team gate & cold-start audit), async 9-tool zero-popup MCP suite, and CUA/manual installer for macOS Gemini.app."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"

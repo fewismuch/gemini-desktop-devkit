@@ -12,10 +12,11 @@ Author compact, contract-complete Executable Blueprints under `docs/design/` bac
 - Designing a new feature, brownfield refactor/performance optimization, or post-audit remediation appendix under `docs/design/`.
 - Preparing a sharded, signature-locked blueprint before single-session coding or `antigravity-swarm`.
 
-## Two-Track Reading Policy
+## Two-Track Reading Policy & Fast-Track Tiering
 
-- **Track A — Greenfield Feature**: Complete discovery in `<= 2` read rounds using `dev_turbo.py ctx`, `design_preflight.py`, and `freeze_signatures.py`.
+- **Track A — Greenfield Feature**: Complete discovery in `<= 2` read rounds using `dev_turbo.py design-bundle` (runs `ctx` + `design_preflight.py` + `freeze_signatures.py` concurrently in 1 command).
 - **Track B — Brownfield Refactor / Performance Optimization**: **No artificial 2-round cap.** You MUST read the full target function body (never infer bugs or bottlenecks from `grep` keywords like `setInterval`, `flushSync`, or raw `await` counts), inspect 1-hop upstream callers and downstream Services, and capture real baseline metrics (`/api/metrics`, `vite build`, or `EXPLAIN ANALYZE`) when feasible before proposing rewrites.
+- **S-Tier Fast-Track (`<= 3` files, `<150L`, no RBAC/migration)**: Skip `$GEMINI_WORKSPACE_DIR/artifacts/planner/task.md` and Stage 1.5 red-team gate; inspect exact slices and design/implement directly.
 
 ## Core Invariants
 
@@ -26,11 +27,12 @@ Author compact, contract-complete Executable Blueprints under `docs/design/` bac
 
 ## Steps
 
-1. **Deterministic Preflight & Signature Freeze (`RequiresNetworkAccess: false`)**:
-   - Initialize `$GEMINI_WORKSPACE_DIR/artifacts/planner/task.md` (`IsArtifact: true`) and run `dev_turbo.py ctx <domains...> --files <targets...>` + `trace "<symbol>" --callers-only`.
-   - Load bundled `scripts/design_preflight.py` and `scripts/freeze_signatures.py` via `get_skill_resources`, stage them to `$GEMINI_WORKSPACE_DIR/`, and run BOTH on all candidate `owned_files`:
-     - `design_preflight.py --repo <repo> --files <targets...>` -> outputs exact line counts, `api_permission_map.py` read/write rules, unowned downstream Services, upstream callers, affected test files, and hotspot reality hints.
-     - `freeze_signatures.py --repo <repo> --files <targets...>` -> freezes verbatim Python/TS signatures, ORM columns, and occupied routes.
+1. **Deterministic One-Shot Preflight & Signature Freeze (`RequiresNetworkAccess: false`)**:
+   - Initialize `$GEMINI_WORKSPACE_DIR/artifacts/planner/task.md` (`IsArtifact: true`) for M/L-tier scopes (`4+` files).
+   - **Fast Path (Preferred — 1 Command, Zero Script-Staging Roundtrips)**:
+     `python3 <devkit>/engine/dev_turbo.py design-bundle <domains...> --files <targets...> --repo <repo>`
+     Concurrently outputs repo context + exact line counts, `api_permission_map.py` rules, unowned downstream Services, upstream callers, affected tests, hotspot hints, AND verbatim Python/TS AST signatures & occupied routes. Pair with `dev_turbo.py trace "<symbol>" --callers-only` when refactoring shared helpers.
+   - **Fallback (only when `<devkit>/engine/dev_turbo.py` is unavailable)**: Load bundled `scripts/design_preflight.py` and `scripts/freeze_signatures.py` via `get_skill_resources`, stage them to `$GEMINI_WORKSPACE_DIR/`, and run both on all candidate `owned_files`.
    - If the design integrates **desktop agents, commercial CAD/CAE/EDA/CLI software, or 3D/WebGL canvases**, load `references/host-agent-and-3d-rules.md` via `get_skill_resources` and enforce its dual-track isolation rules.
 
 2. **Clarify Bounded Trade-Offs**:
@@ -39,8 +41,8 @@ Author compact, contract-complete Executable Blueprints under `docs/design/` bac
 3. **Write the 9-Section Executable Blueprint (`<= 350L` standard / `<= 450L` two-wave)**:
    - Load `references/blueprint-9section-spec.md` via `get_skill_resources` and populate all 9 sections using verbatim preflight facts, AST signatures, `camelCase` frontend DTOs, RBAC/trust-boundary tables (including `SENSITIVE_READ_RULES` and session revocation on privilege downgrade), disjoint `owned_files` (including called Services, host callers passing new props, and affected test mocks), and mathematically reachable 1:1 full-app DoD tests.
 
-4. **Mandatory Stage 1.5 Pre-Coding Red-Team Gate**:
-   - For multi-volume suites or high-risk refactors, run `ponytail-review` in `--spec` mode (`build_3hop_review_pack.py --spec <blueprint>`) and resolve all `Must fix` items in-place **before** starting Stage 2 coding.
+4. **Mandatory Stage 1.5 Pre-Coding Red-Team Gate (L-Tier / High-Risk Refactors)**:
+   - For multi-volume suites or high-risk refactors, run `ponytail-review` in `--spec` mode (`dev_turbo.py review-pack --spec <blueprint> --out "$GEMINI_WORKSPACE_DIR/review_3hop_spec.md"`) and resolve all `Must fix` items in-place **before** starting Stage 2 coding.
 
 ## Gotchas
 

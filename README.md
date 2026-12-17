@@ -2,8 +2,8 @@
 
 面向 **macOS Google `Gemini.app`（Task 模式）** 的通用化极速开发、6 大架构防漏契约、渐进式文件操作、多智能体蜂群与 **CUA/纯手工双通道装配**独立工具包。
 
-> **当前版本：`v1.5.0`（2026-12-14）**｜详见 [版本演进与优化记录 (`CHANGELOG.md`)](CHANGELOG.md)  
-> 完全剥离特定业务硬编码，可一键复制到任意 Python / TypeScript / Go / Rust / Monorepo 代码仓库中使用；内置 **13 大通用全局 Skill（其中 7 大核心研发技能采用多文件架构：`SKILL.md` 极简路由核 + 4 个确定性 Python 3.9+ 脚本 + 6 份按需参考卡，支持 Stage 1.5 蓝图红队门禁与冷启动独立审计）**、**9 工具全免弹窗 `dev-turbo` MCP**，并提供 `init-config` 与 `sync-local-skills` 跨工具技能同步。
+> **当前版本：`v1.6.0`（2026-12-16）**｜详见 [版本演进与优化记录 (`CHANGELOG.md`)](CHANGELOG.md)  
+> 完全剥离特定业务硬编码，可一键复制到任意 Python / TypeScript / Go / Rust / Monorepo 代码仓库中使用；内置 **13 大通用全局 Skill（7 大核心研发技能支持单命令直调 `design-bundle` / `verify --strict-lines --with-seams --compact` / `review-pack` 与 S/M/L 快速通道分级）**、**异步 9 工具全免弹窗 `dev-turbo` MCP**，并提供 `init-config` 与 `sync-local-skills` 跨工具技能同步。
 
 ---
 
@@ -91,17 +91,18 @@ python3 installer/gemini_devkit_setup.py diff --repo /path/to/your-repo
 
 ### 3. 日常高频本地 CLI 速查（100% 免确认弹窗、`RequiresNetworkAccess: false`）
 ```bash
-# 单轮上下文与本地技能探测 / 3 跳静态审计雷达
-python3 engine/dev_turbo.py ctx <keywords...> --repo /path/to/your-repo
+# 单命令并发设计预检包（ctx + design_preflight + freeze_signatures）与 3 跳静态审计雷达
+python3 engine/dev_turbo.py design-bundle <keywords...> --files <targets...> --repo /path/to/your-repo
 python3 engine/dev_turbo.py audit-pack <targets...> --repo /path/to/your-repo
 
-# 仅追踪生产调用点（排除定义行） / 扫描 shortcut 技术债触发条件 / 校验设计文档代码路径
+# 仅追踪生产调用点（排除定义行） / 扫描 shortcut 技术债触发条件 / 校验设计文档代码路径 / 生成 3 跳审查包
 python3 engine/dev_turbo.py trace "<symbol>" --callers-only --repo /path/to/your-repo
 python3 engine/dev_turbo.py debt --strict --repo /path/to/your-repo
 python3 engine/dev_turbo.py check-docs docs/design/my-spec.md --repo /path/to/your-repo
+python3 engine/dev_turbo.py review-pack --repo /path/to/your-repo --out /tmp/review_3hop.md
 
-# 并发验证（自动联动 hooks.verify_cmd + hooks.gate_cmds + 文档路径存在性校验）
-python3 engine/dev_turbo.py verify <changed_files...> --repo /path/to/your-repo
+# 单命令全并发验证（静态 + 严格行限 + hooks.gate_cmds + verify_seams_and_gates + 精简输出）
+python3 engine/dev_turbo.py verify --strict-lines --with-seams --compact <changed_files...> --repo /path/to/your-repo
 ```
 
 ### 4. 配置到 `Gemini.app`（支持「纯手工剪贴板向导」或「CUA 自动化」）

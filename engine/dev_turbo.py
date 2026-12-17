@@ -6,15 +6,20 @@ Works on ANY repository (Python, TypeScript/JS, Go, Rust, Monorepo) without hard
 Optionally reads `<repo>/.gemini-devkit.json` for custom verify lanes, gate_cmds, ignore dirs, and skill roots.
 
 Subcommands:
-  map        [--repo .] [--write]               Generate compact repository architecture map (<10KB)
-  ctx        <keywords...> [--repo .]           Single-turn <0.5s domain context + AST outline + local skills
-  audit-pack <targets...> [--repo .]            <0.3s 3-hop topology + house rules + Python/TS static audit radar
-  pack       [--files ...] [--slices ...]       32KB-capped multi-file outline & exact line-range slicer
-  trace      <symbol> [--callers-only]          Denoised symbol call-chain search ([DEF] vs [CALL])
-  debt       [paths...] [--strict] [--json]     Scan `shortcut:` / `ponytail:` technical debt ledger & triggers
-  check-docs <files...> [--repo .]              Verify Markdown doc links & inline code file paths exist on disk
-  skills     [keyword] [--read]                 Discover & inspect local SSOT skills (.claude/.cursor/.agents)
-  verify     <files...> [--pytest ...]          Concurrent syntax, lint, guardrails, doc-paths, gates & tests
+  map           [--repo .] [--write]               Generate compact repository architecture map (<10KB)
+  ctx           <keywords...> [--repo .]           Single-turn <0.5s domain context + AST outline + local skills
+  design-bundle <keywords...> [--files ...]        One-shot concurrent ctx + design_preflight + freeze_signatures
+  preflight     [--files ...] [--spec ...]         Run bundled design_preflight.py directly without staging
+  freeze        --files <targets...> [--out ...]   Run bundled freeze_signatures.py directly without staging
+  seam-check    [--files ...] [--base ...]         Run bundled verify_seams_and_gates.py directly without staging
+  review-pack   --out <path> [--spec ...]          Run bundled build_3hop_review_pack.py directly without staging
+  audit-pack    <targets...> [--repo .]            <0.3s 3-hop topology + house rules + Python/TS static audit radar
+  pack          [--files ...] [--slices ...]       32KB-capped multi-file outline & exact line-range slicer
+  trace         <symbol> [--callers-only]          Denoised symbol call-chain search ([DEF] vs [CALL])
+  debt          [paths...] [--strict] [--json]     Scan `shortcut:` / `ponytail:` technical debt ledger & triggers
+  check-docs    <files...> [--repo .]              Verify Markdown doc links & inline code file paths exist on disk
+  skills        [keyword] [--read]                 Discover & inspect local SSOT skills (.claude/.cursor/.agents)
+  verify        <files...> [--strict-lines]        Concurrent syntax, lint, guardrails, doc-paths, gates, seams & tests
 """
 from __future__ import annotations
 
@@ -29,8 +34,18 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import time
 from typing import Any
+
+DEVKIT_ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+SKILL_SCRIPTS = {
+    "preflight": "skills/design-fast/scripts/design_preflight.py",
+    "freeze": "skills/design-fast/scripts/freeze_signatures.py",
+    "seams": "skills/fast-file-ops/scripts/verify_seams_and_gates.py",
+    "review_pack": "skills/ponytail-review/scripts/build_3hop_review_pack.py",
+}
 
 DEFAULT_IGNORE_DIRS = {
     ".git", "node_modules", ".venv", "venv", "dist", "build", "__pycache__",
@@ -54,6 +69,20 @@ PLANNED_LINE_HINT_RE = re.compile(
     r"(?:\[NEW\]|\(new\)|新建|新增|待建|拟新增|拟建|已删除|删除|removed|deleted|planned|proposed|示例|example)",
     re.IGNORECASE,
 )
+
+# Process-local caches (benefit persistent MCP server & multi-step calls in one process)
+_OUTLINE_CACHE: dict[tuple[str, int, int], str] = {}
+_FILE_LIST_CACHE: dict[tuple[str, frozenset[str], int], tuple[float, list[pathlib.Path]]] = {}
+_OUTLINE_CACHE_MAX = 1024
+_FILE_LIST_TTL_SEC = 5.0
+
+
+def _skill_script_path(key: str) -> pathlib.Path:
+    rel = SKILL_SCRIPTS[key]
+    p = DEVKIT_ROOT / rel
+    if not p.is_file():
+        raise FileNotFoundError(f"Bundled skill script not found: {p}")
+    return p
 
 
 def _find_rg_bin() -> str | None:
@@ -190,7 +219,35 @@ def _ignore_set(cfg: dict[str, Any]) -> set[str]:
 
 def list_repo_files(repo: pathlib.Path, cfg: dict[str, Any], limit: int = 8000) -> list[pathlib.Path]:
     ignored = _ignore_set(cfg)
+    cache_key = (str(repo.resolve()), frozenset(ignored), limit)
+    now = time.monotonic()
+    cached = _FILE_LIST_CACHE.get(cache_key)
+    if cached and (now - cached[0]) <= _FILE_LIST_TTL_SEC:
+        return list(cached[1])
+
     results: list[pathlib.Path] = []
+    rg_bin = _find_rg_bin()
+    if rg_bin:
+        cmd = [rg_bin, "--files", "--hidden", "--glob", "!.git/**", "--glob", "!.DS_Store"]
+        for ig in sorted(ignored):
+            cmd.extend(["--glob", f"!{ig}/**"])
+        try:
+            r = subprocess.run(cmd, check=False, cwd=str(repo), capture_output=True, text=True, timeout=15)
+            if r.returncode in (0, 1) and r.stdout:
+                for ln in r.stdout.splitlines():
+                    rel = ln.strip()
+                    if not rel:
+                        continue
+                    results.append(repo / rel)
+                    if len(results) >= limit:
+                        break
+                if results:
+                    results.sort()
+                    _FILE_LIST_CACHE[cache_key] = (now, results)
+                    return list(results)
+        except Exception:
+            results = []
+
     for root, dirs, files in os.walk(repo):
         dirs[:] = sorted(d for d in dirs if d not in ignored and not d.startswith(".git"))
         for fname in sorted(files):
@@ -198,8 +255,10 @@ def list_repo_files(repo: pathlib.Path, cfg: dict[str, Any], limit: int = 8000) 
                 continue
             results.append(pathlib.Path(root) / fname)
             if len(results) >= limit:
-                return results
-    return results
+                _FILE_LIST_CACHE[cache_key] = (now, results)
+                return list(results)
+    _FILE_LIST_CACHE[cache_key] = (now, results)
+    return list(results)
 
 
 def discover_local_skills(repo: pathlib.Path, cfg: dict[str, Any]) -> list[dict[str, str]]:
@@ -232,7 +291,13 @@ def discover_local_skills(repo: pathlib.Path, cfg: dict[str, Any]) -> list[dict[
 
 def outline_file(path: pathlib.Path, repo: pathlib.Path) -> str:
     rel = str(path.relative_to(repo))
+    cache_key: tuple[str, int, int] | None = None
     try:
+        st = path.stat()
+        cache_key = (str(path.resolve()), st.st_mtime_ns, st.st_size)
+        cached = _OUTLINE_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
         text = path.read_text("utf-8", errors="ignore")
     except Exception as exc:
         return f"### {rel} (unreadable: {exc})"
@@ -299,15 +364,28 @@ def outline_file(path: pathlib.Path, repo: pathlib.Path) -> str:
             if ln.startswith("#"):
                 items.append(f"- L{i} {ln.strip()[:100]}")
 
-    if not items:
-        return header + "\n- (no top-level symbols extracted)"
-    return header + "\n" + "\n".join(items[:60])
+    rendered = header + "\n- (no top-level symbols extracted)" if not items else header + "\n" + "\n".join(items[:60])
+    if cache_key is not None:
+        if len(_OUTLINE_CACHE) >= _OUTLINE_CACHE_MAX:
+            _OUTLINE_CACHE.clear()
+        _OUTLINE_CACHE[cache_key] = rendered
+    return rendered
 
 
 def build_repo_map(repo: pathlib.Path, cfg: dict[str, Any]) -> str:
     ignored = _ignore_set(cfg)
     top_dirs: list[tuple[str, list[str], int]] = []
     manifest_files: list[str] = []
+
+    # Single-pass pruned file count across the repo (avoids unpruned rglob into node_modules/.venv)
+    dir_counts: dict[str, int] = {}
+    for fp in list_repo_files(repo, cfg, limit=50000):
+        try:
+            parts = fp.relative_to(repo).parts
+        except ValueError:
+            continue
+        if len(parts) >= 2:
+            dir_counts[parts[0]] = dir_counts.get(parts[0], 0) + 1
 
     for child in sorted(repo.iterdir()):
         if child.name in ignored or child.name.startswith("."):
@@ -329,9 +407,7 @@ def build_repo_map(repo: pathlib.Path, cfg: dict[str, Any]) -> str:
         subs = sorted(
             d.name for d in child.iterdir() if d.is_dir() and d.name not in ignored and not d.name.startswith(".")
         )[:12]
-        code_cnt = sum(
-            1 for p in child.rglob("*") if p.is_file() and not any(part in ignored for part in p.parts)
-        )
+        code_cnt = dir_counts.get(child.name, 0)
         top_dirs.append((child.name, subs, code_cnt))
 
     skills = discover_local_skills(repo, cfg)
@@ -445,6 +521,77 @@ def build_context_pack(
         parts.append(outline_file(f, repo))
 
     joined = "\n\n".join(parts)
+    if len(joined) > max_chars:
+        return joined[:max_chars] + f"\n\n... [TRUNCATED at {max_chars}/{len(joined)} chars]"
+    return joined
+
+
+def run_bundled_script(
+    script_key: str,
+    args: list[str],
+    *,
+    cwd: pathlib.Path,
+    timeout: int = 90,
+) -> subprocess.CompletedProcess[str]:
+    script_path = _skill_script_path(script_key)
+    cmd = [sys.executable, str(script_path), *args]
+    return subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, timeout=timeout, check=False)
+
+
+def build_design_bundle(
+    repo: pathlib.Path,
+    keywords: list[str],
+    target_files: list[str] | None = None,
+    spec: str = "",
+    max_chars: int = 36000,
+) -> str:
+    """One-shot concurrent bundle: ctx + design_preflight.py + freeze_signatures.py."""
+    t0 = time.monotonic()
+    cfg = load_devkit_config(repo)
+    explicit = [f.strip().lstrip("/") for f in (target_files or []) if f.strip()]
+    resolved = [str(p.relative_to(repo)) for p in resolve_files(repo, cfg, keywords, limit=12)] if keywords else []
+    candidate_files = list(dict.fromkeys([*explicit, *resolved]))
+
+    def _run_ctx() -> str:
+        return build_context_pack(repo, keywords=keywords, target_files=explicit, max_chars=max(10000, max_chars // 3))
+
+    def _run_preflight() -> str:
+        if not candidate_files and not spec:
+            return ""
+        cli_args = ["--repo", str(repo)]
+        if candidate_files:
+            cli_args.extend(["--files", *candidate_files])
+        if spec:
+            cli_args.extend(["--spec", spec])
+        r = run_bundled_script("preflight", cli_args, cwd=repo, timeout=45)
+        return (r.stdout or r.stderr or "").strip()
+
+    def _run_freeze() -> str:
+        freeze_targets = [f for f in candidate_files if (repo / f).is_file() and f.endswith((".py", ".ts", ".tsx"))]
+        if not freeze_targets:
+            return ""
+        r = run_bundled_script("freeze", ["--repo", str(repo), "--files", *freeze_targets[:20]], cwd=repo, timeout=45)
+        return (r.stdout or r.stderr or "").strip()
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:
+        fut_ctx = ex.submit(_run_ctx)
+        fut_pre = ex.submit(_run_preflight)
+        fut_frz = ex.submit(_run_freeze)
+        ctx_out = fut_ctx.result()
+        pre_out = fut_pre.result()
+        frz_out = fut_frz.result()
+
+    elapsed_ms = round((time.monotonic() - t0) * 1000, 1)
+    sections = [
+        f"# DEV-TURBO DESIGN BUNDLE (`{repo.name}`, {len(candidate_files)} targets, {elapsed_ms} ms)",
+        ctx_out,
+    ]
+    if pre_out:
+        sections.append(pre_out)
+    if frz_out:
+        sections.append(frz_out)
+
+    joined = "\n\n".join(s for s in sections if s)
     if len(joined) > max_chars:
         return joined[:max_chars] + f"\n\n... [TRUNCATED at {max_chars}/{len(joined)} chars]"
     return joined
@@ -653,17 +800,15 @@ def scan_shortcut_debt(repo: pathlib.Path, paths: list[str] | None = None) -> di
     }
 
 
-def _run_gate_cmds(
+def _select_applicable_gates(
     repo: pathlib.Path,
     gate_specs: list[Any],
     target_files: list[str],
-) -> tuple[list[dict[str, Any]], list[str]]:
+) -> list[tuple[str, str]]:
     if not gate_specs:
-        return [], []
+        return []
     files_str = " ".join(shlex.quote(f) for f in target_files)
-    results: list[dict[str, Any]] = []
-    issues: list[str] = []
-
+    selected: list[tuple[str, str]] = []
     for idx, spec in enumerate(gate_specs, 1):
         if isinstance(spec, str):
             cmd_tpl = spec.strip()
@@ -685,23 +830,79 @@ def _run_gate_cmds(
             continue
         if prefixes and not target_files and not always:
             continue
-
         rendered = cmd_tpl.format(repo=shlex.quote(str(repo)), files=files_str).strip()
-        st = time.monotonic()
-        r = subprocess.run(rendered, shell=True, cwd=str(repo), capture_output=True, text=True, timeout=90)
-        out = (r.stdout + ("\n" + r.stderr if r.stderr else "")).strip()
-        ok = r.returncode == 0
-        results.append({
-            "name": name,
-            "ok": ok,
-            "command": rendered,
-            "returncode": r.returncode,
-            "elapsed_sec": round(time.monotonic() - st, 2),
-            "output": out[-1200:],
-        })
-        if not ok:
-            issues.append(f"gate[{name}]: " + (out[-600:] or f"exited with code {r.returncode}"))
+        selected.append((name, rendered))
+    return selected
+
+
+def _exec_single_gate(repo: pathlib.Path, name: str, rendered: str) -> tuple[dict[str, Any], str | None]:
+    st = time.monotonic()
+    r = subprocess.run(rendered, shell=True, cwd=str(repo), capture_output=True, text=True, timeout=90)
+    out = (r.stdout + ("\n" + r.stderr if r.stderr else "")).strip()
+    ok = r.returncode == 0
+    rec = {
+        "name": name,
+        "ok": ok,
+        "command": rendered,
+        "returncode": r.returncode,
+        "elapsed_sec": round(time.monotonic() - st, 2),
+        "output": out[-1200:],
+    }
+    issue = None if ok else f"gate[{name}]: " + (out[-600:] or f"exited with code {r.returncode}")
+    return rec, issue
+
+
+def _run_gate_cmds(
+    repo: pathlib.Path,
+    gate_specs: list[Any],
+    target_files: list[str],
+) -> tuple[list[dict[str, Any]], list[str]]:
+    selected = _select_applicable_gates(repo, gate_specs, target_files)
+    if not selected:
+        return [], []
+    if len(selected) == 1:
+        rec, issue = _exec_single_gate(repo, selected[0][0], selected[0][1])
+        return [rec], ([issue] if issue else [])
+
+    results: list[dict[str, Any]] = []
+    issues: list[str] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(selected))) as ex:
+        futs = [ex.submit(_exec_single_gate, repo, name, cmd) for name, cmd in selected]
+        for fut in futs:
+            rec, issue = fut.result()
+            results.append(rec)
+            if issue:
+                issues.append(issue)
     return results, issues
+
+
+def _run_seam_lane(repo: pathlib.Path, target_files: list[str], base_ref: str = "") -> dict[str, Any]:
+    st = time.monotonic()
+    cli_args = ["--repo", str(repo), "--json"]
+    if target_files:
+        cli_args.extend(["--files", *target_files])
+    if base_ref:
+        cli_args.extend(["--base", base_ref])
+    r = run_bundled_script("seams", cli_args, cwd=repo, timeout=90)
+    elapsed = round(time.monotonic() - st, 2)
+    raw_out = (r.stdout or "").strip()
+    try:
+        parsed = json.loads(raw_out)
+        violations = list(parsed.get("violations") or [])
+        return {
+            "ok": bool(parsed.get("passed", r.returncode == 0)),
+            "elapsed_sec": elapsed,
+            "violation_count": len(violations),
+            "issues": violations,
+        }
+    except Exception:
+        err_txt = (r.stderr or raw_out or f"verify_seams_and_gates exited with code {r.returncode}").strip()
+        return {
+            "ok": r.returncode == 0,
+            "elapsed_sec": elapsed,
+            "violation_count": 0 if r.returncode == 0 else 1,
+            "issues": [] if r.returncode == 0 else [f"seams: {err_txt[-600:]}"],
+        }
 
 
 def run_verify(
@@ -710,6 +911,9 @@ def run_verify(
     pytest_args: str = "",
     vitest_args: str = "",
     run_tsc: bool | None = None,
+    strict_lines: bool = False,
+    with_seams: bool = False,
+    base_ref: str = "",
 ) -> dict[str, Any]:
     t0 = time.monotonic()
     cfg = load_devkit_config(repo)
@@ -717,11 +921,13 @@ def run_verify(
     guard_cfg = cfg.get("guardrails", {})
     hooks_cfg = cfg.get("hooks") or {}
     gate_specs = list(hooks_cfg.get("gate_cmds") or [])
+    applicable_gates = _select_applicable_gates(repo, gate_specs, target_files)
     doc_issues = (
         check_doc_code_paths(repo, target_files)
         if bool(guard_cfg.get("check_doc_code_paths", True))
         else []
     )
+    pool_size = min(8, max(4, os.cpu_count() or 4))
 
     # Optional project-specific deep verification hook (e.g., monorepo warm-daemon verifier)
     hook_verify = str(hooks_cfg.get("verify_cmd") or "").strip()
@@ -737,16 +943,44 @@ def run_verify(
             vitest_args=vitest_args.strip(),
             vitest_flag=vt_flag,
         ).strip()
-        r = subprocess.run(rendered, shell=True, cwd=str(repo), capture_output=True, text=True, timeout=120)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=pool_size) as ex:
+            fut_hook = ex.submit(
+                subprocess.run,
+                rendered,
+                shell=True,
+                cwd=str(repo),
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            gate_futs = [ex.submit(_exec_single_gate, repo, g_name, g_cmd) for g_name, g_cmd in applicable_gates]
+            fut_seams = ex.submit(_run_seam_lane, repo, target_files, base_ref) if with_seams else None
+
+            r = fut_hook.result()
+            gate_results: list[dict[str, Any]] = []
+            gate_issues: list[str] = []
+            for gf in gate_futs:
+                rec, issue = gf.result()
+                gate_results.append(rec)
+                if issue:
+                    gate_issues.append(issue)
+            seam_res = fut_seams.result() if fut_seams is not None else None
+
         out = (r.stdout + ("\n" + r.stderr if r.stderr else "")).strip()
-        gate_results, gate_issues = _run_gate_cmds(repo, gate_specs, target_files)
         hook_issues: list[str] = []
         if r.returncode != 0:
             hook_issues.append(out[-800:] or f"Hook exited with code {r.returncode}")
         hook_issues.extend(doc_issues)
         hook_issues.extend(gate_issues)
+        if seam_res:
+            hook_issues.extend(seam_res.get("issues", []))
+
         res_payload: dict[str, Any] = {
-            "ok": r.returncode == 0 and not doc_issues and not gate_issues,
+            "ok": r.returncode == 0
+            and not doc_issues
+            and not gate_issues
+            and (seam_res is None or bool(seam_res.get("ok"))),
             "mode": "project_hook",
             "command": rendered,
             "elapsed_sec": round(time.monotonic() - t0, 2),
@@ -755,6 +989,8 @@ def run_verify(
         }
         if gate_results:
             res_payload["gates"] = gate_results
+        if seam_res is not None:
+            res_payload["seams"] = seam_res
         return res_payload
 
     lanes_cfg = cfg.get("verify_lanes", {})
@@ -763,7 +999,7 @@ def run_verify(
     check_rel_imp = bool(guard_cfg.get("check_ts_relative_imports", True))
     baseline_caps: dict[str, int] = {}
     base_rel = str(guard_cfg.get("monolith_baseline") or "").strip()
-    if base_rel and (repo / base_rel).is_file():
+    if not strict_lines and base_rel and (repo / base_rel).is_file():
         try:
             b_data = json.loads((repo / base_rel).read_text("utf-8"))
             baseline_caps = {
@@ -788,7 +1024,7 @@ def run_verify(
                 continue
             txt = p.read_text("utf-8", errors="ignore")
             n_lines = len(txt.splitlines())
-            eff_cap = baseline_caps.get(rel, max_lines)
+            eff_cap = max_lines if strict_lines else baseline_caps.get(rel, max_lines)
             if n_lines > eff_cap:
                 local_issues.append(f"{rel}: {n_lines} lines exceeds guardrail cap {eff_cap}")
             if rel.endswith(".py") and lanes_cfg.get("python_syntax", True):
@@ -822,7 +1058,8 @@ def run_verify(
         }
 
     futures: dict[str, concurrent.futures.Future[dict[str, Any]]] = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+    gate_futs: list[concurrent.futures.Future[tuple[dict[str, Any], str | None]]] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=pool_size) as ex:
         futures["static"] = ex.submit(_lane_static)
         if pytest_args.strip():
             pt_tpl = str(lanes_cfg.get("pytest") or "pytest {pytest_args} -q")
@@ -834,14 +1071,25 @@ def run_verify(
         should_tsc = run_tsc if run_tsc is not None else bool(ts_files and tsc_cmd)
         if should_tsc and tsc_cmd:
             futures["tsc"] = ex.submit(_lane_cmd, "tsc", tsc_cmd)
+        if with_seams:
+            futures["seams"] = ex.submit(_run_seam_lane, repo, target_files, base_ref)
+        for g_name, g_cmd in applicable_gates:
+            gate_futs.append(ex.submit(_exec_single_gate, repo, g_name, g_cmd))
 
         for name, fut in futures.items():
             res = fut.result()
             lane_results[name] = res
-            if name == "static":
+            if name in ("static", "seams"):
                 issues.extend(res.get("issues", []))
 
-    gate_results, gate_issues = _run_gate_cmds(repo, gate_specs, target_files)
+        gate_results: list[dict[str, Any]] = []
+        gate_issues: list[str] = []
+        for gf in gate_futs:
+            rec, issue = gf.result()
+            gate_results.append(rec)
+            if issue:
+                gate_issues.append(issue)
+
     if gate_results:
         lane_results["gates"] = {"ok": len(gate_issues) == 0, "gates": gate_results}
         issues.extend(gate_issues)
@@ -852,6 +1100,34 @@ def run_verify(
         "lanes": lane_results,
         "issues": issues,
     }
+
+
+def format_verify_compact(res: dict[str, Any]) -> str:
+    elapsed = res.get("elapsed_sec", 0)
+    if res.get("mode") == "project_hook":
+        parts = ["hook"]
+        if res.get("gates"):
+            parts.append(f"gates({len(res['gates'])})")
+        if res.get("seams") is not None:
+            parts.append("seams")
+    else:
+        lanes = res.get("lanes") or {}
+        parts = [
+            f"{k}={'ok' if v.get('ok') else 'FAIL'}"
+            for k, v in lanes.items()
+        ]
+    status = "OK" if res.get("ok") else "FAIL"
+    head = f"{status} ({elapsed}s): {', '.join(parts)}"
+    if res.get("ok"):
+        return head
+
+    lines = [head]
+    for issue in (res.get("issues") or [])[:30]:
+        lines.append(f"- {issue}")
+    for name, lane in (res.get("lanes") or {}).items():
+        if not lane.get("ok") and lane.get("output"):
+            lines.append(f"[{name}]\n{lane['output'][-1000:]}")
+    return "\n".join(lines)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -867,6 +1143,37 @@ def main(argv: list[str] | None = None) -> int:
     p_ctx.add_argument("--repo", default=".")
     p_ctx.add_argument("--files", nargs="*", default=[])
     p_ctx.add_argument("--max-chars", type=int, default=28000)
+
+    p_db = sub.add_parser("design-bundle", help="One-shot concurrent ctx + design_preflight + freeze_signatures")
+    p_db.add_argument("keywords", nargs="*")
+    p_db.add_argument("--repo", default=".")
+    p_db.add_argument("--files", nargs="*", default=[])
+    p_db.add_argument("--spec", default="")
+    p_db.add_argument("--max-chars", type=int, default=36000)
+
+    p_pre = sub.add_parser("preflight", help="Run bundled design_preflight.py directly without staging")
+    p_pre.add_argument("--repo", default=".")
+    p_pre.add_argument("--files", nargs="*", default=[])
+    p_pre.add_argument("--spec", default="")
+    p_pre.add_argument("--out", default="")
+
+    p_frz = sub.add_parser("freeze", help="Run bundled freeze_signatures.py directly without staging")
+    p_frz.add_argument("--repo", default=".")
+    p_frz.add_argument("--files", nargs="+", required=True)
+    p_frz.add_argument("--out", default="")
+
+    p_seam = sub.add_parser("seam-check", help="Run bundled verify_seams_and_gates.py directly without staging")
+    p_seam.add_argument("--repo", default=".")
+    p_seam.add_argument("--files", nargs="*", default=[])
+    p_seam.add_argument("--base", default="")
+    p_seam.add_argument("--json", action="store_true")
+
+    p_rpk = sub.add_parser("review-pack", help="Run bundled build_3hop_review_pack.py directly without staging")
+    p_rpk.add_argument("--repo", default=".")
+    p_rpk.add_argument("--base", default="")
+    p_rpk.add_argument("--spec", default="")
+    p_rpk.add_argument("--max-kb", type=int, default=220)
+    p_rpk.add_argument("--out", required=True)
 
     p_aud = sub.add_parser("audit-pack", help="3-hop topology + house rules + static AST/TS audit radar")
     p_aud.add_argument("targets", nargs="*")
@@ -907,6 +1214,10 @@ def main(argv: list[str] | None = None) -> int:
     p_ver.add_argument("--pytest", default="")
     p_ver.add_argument("--vitest", default="")
     p_ver.add_argument("--tsc", action="store_true")
+    p_ver.add_argument("--strict-lines", action="store_true", help="Enforce max_new_file_lines strictly on touched files")
+    p_ver.add_argument("--with-seams", action="store_true", help="Also run verify_seams_and_gates.py concurrently")
+    p_ver.add_argument("--base", default="", help="Optional git diff range for --with-seams")
+    p_ver.add_argument("--compact", action="store_true", help="Emit concise 1-line summary on pass or compact errors on fail")
 
     args = ap.parse_args(argv)
     repo = pathlib.Path(args.repo).resolve()
@@ -926,6 +1237,74 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "ctx":
         print(build_context_pack(repo, args.keywords, target_files=args.files, max_chars=args.max_chars))
         return 0
+
+    if args.cmd == "design-bundle":
+        print(
+            build_design_bundle(
+                repo,
+                keywords=args.keywords,
+                target_files=args.files,
+                spec=args.spec,
+                max_chars=args.max_chars,
+            )
+        )
+        return 0
+
+    if args.cmd == "preflight":
+        cli_args = ["--repo", str(repo)]
+        if args.files:
+            cli_args.extend(["--files", *args.files])
+        if args.spec:
+            cli_args.extend(["--spec", args.spec])
+        if args.out:
+            cli_args.extend(["--out", args.out])
+        r = run_bundled_script("preflight", cli_args, cwd=repo)
+        if r.stdout:
+            sys.stdout.write(r.stdout)
+        if r.stderr:
+            sys.stderr.write(r.stderr)
+        return r.returncode
+
+    if args.cmd == "freeze":
+        cli_args = ["--repo", str(repo), "--files", *args.files]
+        if args.out:
+            cli_args.extend(["--out", args.out])
+        r = run_bundled_script("freeze", cli_args, cwd=repo)
+        if r.stdout:
+            sys.stdout.write(r.stdout)
+        if r.stderr:
+            sys.stderr.write(r.stderr)
+        return r.returncode
+
+    if args.cmd == "seam-check":
+        cli_args = ["--repo", str(repo)]
+        if args.files:
+            cli_args.extend(["--files", *args.files])
+        if args.base:
+            cli_args.extend(["--base", args.base])
+        if args.json:
+            cli_args.append("--json")
+        r = run_bundled_script("seams", cli_args, cwd=repo)
+        if r.stdout:
+            sys.stdout.write(r.stdout)
+        if r.stderr:
+            sys.stderr.write(r.stderr)
+        return r.returncode
+
+    if args.cmd == "review-pack":
+        cli_args = ["--repo", str(repo), "--max-kb", str(args.max_kb), "--out", args.out]
+        if args.spec:
+            cli_args.extend(["--spec", args.spec])
+        else:
+            cli_args.extend(["--seam-script", str(_skill_script_path("seams"))])
+            if args.base:
+                cli_args.extend(["--base", args.base])
+        r = run_bundled_script("review_pack", cli_args, cwd=repo)
+        if r.stdout:
+            sys.stdout.write(r.stdout)
+        if r.stderr:
+            sys.stderr.write(r.stderr)
+        return r.returncode
 
     if args.cmd == "audit-pack":
         print(build_audit_pack(repo, targets=args.targets, max_chars=args.max_chars))
@@ -977,8 +1356,14 @@ def main(argv: list[str] | None = None) -> int:
             pytest_args=args.pytest,
             vitest_args=args.vitest,
             run_tsc=args.tsc or None,
+            strict_lines=args.strict_lines,
+            with_seams=args.with_seams,
+            base_ref=args.base,
         )
-        print(json.dumps(res, ensure_ascii=False, indent=2))
+        if args.compact:
+            print(format_verify_compact(res))
+        else:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res["ok"] else 1
 
     return 0
