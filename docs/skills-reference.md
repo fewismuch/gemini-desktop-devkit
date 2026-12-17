@@ -24,6 +24,16 @@
 | **`gemini-media-intake`** | 零弹窗接收并归档下载至 `<project>/outputs/inbox/` 的 AI 生成图片、封面、TTS 音频与视频，自动重命名与 `ffprobe` 校验 | 离线 `client:run_command`、`client:view_file` | 云端生成图像/配音/视频归档入项（"存好了"、"从 inbox 导入"） |
 | **`deep-research`** | 多轨道并发深度调研、一手来源交叉核验与带引用综合报告 | 并发检索与一手文档验证 | 外部技术标准调研、架构选型、竞品生态评估 |
 
+### 极速精简推荐组合（5 个核心 Skill）
+
+如果以 **Task 模式提速** 为首要目标，不需要全量导入 13 个技能，只导入以下 5 个即可（其余按需再装）：
+
+- **`design-fast.zip`**：单命令并发预检 + 签名冻结，支持 S 级小改动快速通道；
+- **`fast-file-ops.zip`**：零弹窗路由 + `verify --strict-lines --with-seams --compact` 单命令并发验收；
+- **`ponytail.zip`**：强制最小完整改动，直接压缩生成代码量与输出 token；
+- **`repo-skill-router.zip`**：精准只加载当前任务相关的 1~2 份本地规范，避免上下文膨胀；
+- **`antigravity-swarm.zip`**：5~20 文件大改动拆给多个并行 worker 提速（小改动不触发）。
+
 ---
 
 ## 2. `Gemini.app` `UploadSkill` 严格校验规范

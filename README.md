@@ -106,6 +106,14 @@ python3 engine/dev_turbo.py verify --strict-lines --with-seams --compact <change
 ```
 
 ### 4. 配置到 `Gemini.app`（支持「纯手工剪贴板向导」或「CUA 自动化」）
+
+> **极速精简推荐组合（追求速度无需 13 个全装）**：只需导入以下 5 个核心 Skill 即可覆盖日常提速与多文件并发开发：
+> - `dist/skills/design-fast.zip`（单命令设计预检 + S 级快速通道）
+> - `dist/skills/fast-file-ops.zip`（零弹窗文件路由 + 单命令并发验证）
+> - `dist/skills/ponytail.zip`（最小完整改动，减少多余代码与输出 token）
+> - `dist/skills/repo-skill-router.zip`（按需加载仓库本地规则，避免上下文膨胀）
+> - `dist/skills/antigravity-swarm.zip`（5~20 文件大改动多 worker 并行加速）
+
 ```bash
 # 方式 A：零 CUA 依赖纯手工向导（生成 dist/MANUAL_SETUP.md 或自动 pbcopy 逐步粘贴）
 python3 installer/gemini_devkit_setup.py manual-guide --repo /path/to/your-repo --interactive
