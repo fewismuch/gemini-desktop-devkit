@@ -190,6 +190,7 @@ def cmd_init_config(args: argparse.Namespace) -> int:
     has_fe_root = (repo_dir / "package.json").is_file()
     has_fe_sub = (repo_dir / "frontend" / "package.json").is_file()
     has_ts = (repo_dir / "tsconfig.json").is_file() or (repo_dir / "frontend" / "tsconfig.json").is_file()
+    has_godot = (repo_dir / "project.godot").is_file()
 
     pytest_cmd = "pytest {pytest_args} -q"
     for cand_pt in ("backend/.venv/bin/pytest", "backend/venv/bin/pytest", ".venv/bin/pytest"):
@@ -203,6 +204,10 @@ def cmd_init_config(args: argparse.Namespace) -> int:
     else:
         tsc_cmd = "npx tsc --noEmit" if has_ts else ""
         vitest_cmd = "npx vitest run {vitest_args}" if has_fe_root else ""
+
+    godot_cmd = ""
+    if has_godot and shutil.which("gdlint"):
+        godot_cmd = "gdlint {gd_files}"
 
     skill_roots = [
         rel
@@ -221,6 +226,8 @@ def cmd_init_config(args: argparse.Namespace) -> int:
         "doc_roots": doc_roots,
         "ignore_dirs": [
             ".git",
+            ".godot",
+            ".import",
             "node_modules",
             ".venv",
             "venv",
@@ -243,12 +250,14 @@ def cmd_init_config(args: argparse.Namespace) -> int:
             "tsc": tsc_cmd,
             "pytest": pytest_cmd if has_be_py else "",
             "vitest": vitest_cmd,
+            "godot": godot_cmd,
         },
         "guardrails": {
             "max_new_file_lines": 1000,
             "monolith_baseline": "",
             "forbid_ts_any": True,
             "check_ts_relative_imports": True,
+            "check_godot_res_paths": True,
             "check_doc_code_paths": True,
         },
         "hooks": {
@@ -292,6 +301,7 @@ def cmd_init_config(args: argparse.Namespace) -> int:
                     "python": has_be_py,
                     "typescript": has_ts,
                     "frontend_subdir": has_fe_sub,
+                    "godot": has_godot,
                 },
             },
             ensure_ascii=False,

@@ -350,9 +350,93 @@ def test_strict_lines_with_seams_compact_and_design_bundle(tmp_path: pathlib.Pat
     assert strict_res["ok"] is False
     assert any("exceeds guardrail cap 5" in i for i in strict_res["issues"])
 
-    # Verify one-shot design-bundle runs ctx + preflight + freeze concurrently
+    # Verify one-shot design-bundle runs ctx + bodies + preflight + freeze concurrently
     bundle = dev_turbo.build_design_bundle(tmp_path, keywords=["math"], target_files=["src/math_ops.py", "src/types.ts"])
     assert "DEV-TURBO DESIGN BUNDLE" in bundle
+    assert "## Core Target File Bodies" in bundle
+    assert "1: class Calculator:" in bundle
     assert "Design Preflight Deterministic Fact Table" in bundle
     assert "Wave 0.5 Locked Call-Signatures" in bundle
+
+
+def test_godot_native_outline_trace_res_path_verify_and_init_config(tmp_path: pathlib.Path) -> None:
+    (tmp_path / "project.godot").write_text('config_version=5\n[application]\nconfig/name="Demo"\n', "utf-8")
+    (tmp_path / ".godot").mkdir()
+    (tmp_path / ".godot" / "cache.bin").write_text("junk", "utf-8")
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scenes").mkdir()
+    (tmp_path / "scripts" / "player.gd").write_text(
+        'class_name Player\n'
+        'extends CharacterBody2D\n'
+        'signal health_changed(new_hp: int)\n'
+        '@export var max_hp: int = 100\n'
+        'const SWORD_SCENE := preload("res://scenes/player.tscn")\n'
+        'func take_damage(amount: int) -> void:\n'
+        '    health_changed.emit(max_hp - amount)\n',
+        "utf-8",
+    )
+    (tmp_path / "scripts" / "enemy.gd").write_text(
+        'extends Node2D\n'
+        'func hit(p: Player) -> void:\n'
+        '    p.take_damage(10)\n',
+        "utf-8",
+    )
+    (tmp_path / "scenes" / "player.tscn").write_text(
+        '[gd_scene load_steps=2 format=3]\n'
+        '[ext_resource type="Script" path="res://scripts/player.gd" id="1"]\n'
+        '[node name="Player" type="CharacterBody2D"]\n'
+        'script = ExtResource("1")\n',
+        "utf-8",
+    )
+
+    cfg = dev_turbo.load_devkit_config(tmp_path)
+    repo_map = dev_turbo.build_repo_map(tmp_path, cfg)
+    assert "`project.godot`" in repo_map
+    assert "`.godot/`" not in repo_map
+
+    gd_outline = dev_turbo.outline_file(tmp_path / "scripts" / "player.gd", tmp_path)
+    assert "class_name Player" in gd_outline
+    assert "signal health_changed" in gd_outline
+    assert "func take_damage" in gd_outline
+
+    tscn_outline = dev_turbo.outline_file(tmp_path / "scenes" / "player.tscn", tmp_path)
+    assert '[ext_resource type="Script"' in tscn_outline
+    assert '[node name="Player"' in tscn_outline
+
+    callers = dev_turbo.trace_symbol(tmp_path, "take_damage", callers_only=True)
+    assert "[DEF]" not in callers
+    assert "scripts/enemy.gd:" in callers
+    assert "[CALL]" in callers
+
+    bundle = dev_turbo.build_design_bundle(tmp_path, keywords=["player"], target_files=["scripts/player.gd"])
+    assert "## Core Target File Bodies" in bundle
+    assert "func take_damage(amount: int)" in bundle
+
+    ok_ver = dev_turbo.run_verify(tmp_path, files=["scripts/player.gd", "scenes/player.tscn"])
+    assert ok_ver["ok"] is True
+
+    # Introduce broken res:// path via patch_engine and verify both post-write diagnostics & run_verify catch it
+    patch_res = patch_engine.apply_ast_or_hunk_specs(
+        tmp_path,
+        [
+            {
+                "path": "scripts/player.gd",
+                "hunks": [{"old": "res://scenes/player.tscn", "new": "res://scenes/missing.tscn"}],
+            }
+        ],
+    )
+    assert patch_res["ok"] is True
+    assert any("BROKEN_GODOT_RES_PATH" in d for d in patch_res.get("diagnostics", []))
+
+    bad_ver = dev_turbo.run_verify(tmp_path, files=["scripts/player.gd"])
+    assert bad_ver["ok"] is False
+    assert any("BROKEN_GODOT_RES_PATH" in i for i in bad_ver["issues"])
+
+    # Verify init-config auto-detects Godot project
+    rc = gemini_devkit_setup.main(["init-config", "--repo", str(tmp_path), "--force"])
+    assert rc == 0
+    written_cfg = json.loads((tmp_path / ".gemini-devkit.json").read_text("utf-8"))
+    assert ".godot" in written_cfg["ignore_dirs"]
+    assert written_cfg["guardrails"]["check_godot_res_paths"] is True
+
 

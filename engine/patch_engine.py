@@ -242,10 +242,28 @@ def apply_ast_or_hunk_specs(
         return {"ok": False, "dry_run": dry_run, "files": [], "errors": errors}
 
     summary: list[dict[str, Any]] = []
+    diagnostics: list[str] = []
+    has_godot_proj = (repo / "project.godot").is_file()
+    res_pat = re.compile(r'["\'](res://[^"\'\s]+)["\']')
     for target, rel, after, old_lines, new_lines in staged:
         if not dry_run:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(after, "utf-8")
+        if rel.endswith((".gd", ".tscn", ".tres")) and (has_godot_proj or rel.endswith(".gd")):
+            for idx, ln in enumerate(after.splitlines(), 1):
+                if ln.strip().startswith(("#", "//")):
+                    continue
+                for m in res_pat.finditer(ln):
+                    raw = m.group(1).strip()
+                    if any(ch in raw for ch in ("%", "{", "}", "$", "*", "..")):
+                        continue
+                    rel_res = raw.removeprefix("res://").lstrip("/")
+                    if rel_res and not rel_res.endswith("/") and not (repo / rel_res).exists():
+                        diagnostics.append(f"{rel}:{idx}: BROKEN_GODOT_RES_PATH `{raw}` does not exist on disk")
+        elif rel.endswith((".ts", ".tsx")):
+            for idx, ln in enumerate(after.splitlines(), 1):
+                if re.search(r"(:\s*any\b|\bas\s+any\b)", ln):
+                    diagnostics.append(f"{rel}:{idx}: forbidden TypeScript 'any'")
         summary.append(
             {
                 "path": rel,
@@ -255,4 +273,7 @@ def apply_ast_or_hunk_specs(
             }
         )
 
-    return {"ok": True, "dry_run": dry_run, "files": summary, "errors": []}
+    out: dict[str, Any] = {"ok": True, "dry_run": dry_run, "files": summary, "errors": []}
+    if diagnostics:
+        out["diagnostics"] = diagnostics[:20]
+    return out

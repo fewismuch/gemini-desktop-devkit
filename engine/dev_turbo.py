@@ -50,12 +50,16 @@ SKILL_SCRIPTS = {
 DEFAULT_IGNORE_DIRS = {
     ".git", "node_modules", ".venv", "venv", "dist", "build", "__pycache__",
     ".next", ".nuxt", "target", "coverage", ".pytest_cache", ".mypy_cache",
-    ".ruff_cache", ".tmp_agent", "backups",
+    ".ruff_cache", ".tmp_agent", "backups", ".godot", ".import",
 }
 
 DEFAULT_SKILL_ROOTS = [".claude/skills", ".cursor/skills", ".agents/skills"]
-CODE_EXTENSIONS = {".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".rs", ".java", ".vue", ".svelte"}
+CODE_EXTENSIONS = {
+    ".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".rs", ".java", ".vue", ".svelte",
+    ".gd", ".tscn", ".tres", ".gdshader",
+}
 TS_REL_IMPORT_RE = re.compile(r"(?:from|import)\s*(?:\(\s*)?['\"](\.\.?(?:\/[^'\"]*)?)['\"]")
+GODOT_RES_PATH_RE = re.compile(r"['\"]res://([^'\"\s]+)['\"]")
 SHORTCUT_RE = re.compile(r"(?:#|//|/\*+)\s*(shortcut|ponytail)\s*:\s*(.+?)(?:\*/)?$", re.IGNORECASE)
 TRIGGER_HINT_RE = re.compile(
     r"(?:,|;|—|--|\bwhen\b|\bif\b|\bonce\b|\bafter\b|\bexceeds?\b|\bupgrade\b|\breplace\b|\bremove\b|当|超过|达到|待|一旦|若)",
@@ -112,6 +116,21 @@ def _check_ts_relative_imports(repo: pathlib.Path, rel: str, txt: str) -> list[s
             )
             if not found:
                 errs.append(f"{rel}:{idx}: BROKEN_RELATIVE_IMPORT `{raw_imp}` does not resolve on disk")
+    return errs[:10]
+
+
+def _check_godot_res_paths(repo: pathlib.Path, rel: str, txt: str) -> list[str]:
+    errs: list[str] = []
+    for idx, ln in enumerate(txt.splitlines(), 1):
+        s = ln.strip()
+        if s.startswith("#"):
+            continue
+        for m in GODOT_RES_PATH_RE.finditer(ln):
+            res_rel = m.group(1).split("?", 1)[0].strip()
+            if not res_rel or any(ch in res_rel for ch in ("%", "{", "}", "*")):
+                continue
+            if not (repo / res_rel).exists():
+                errs.append(f"{rel}:{idx}: BROKEN_GODOT_RES_PATH `res://{res_rel}` does not exist on disk")
     return errs[:10]
 
 
@@ -183,6 +202,7 @@ def load_devkit_config(repo: pathlib.Path) -> dict[str, Any]:
             "python_syntax": True,
             "ruff_undefined": "ruff check --select F821 {py_files}",
             "tsc": "",
+            "godot": "",
             "pytest": "pytest {pytest_args} -q",
             "vitest": "npx vitest run {vitest_args}",
         },
@@ -191,6 +211,7 @@ def load_devkit_config(repo: pathlib.Path) -> dict[str, Any]:
             "monolith_baseline": "",
             "forbid_ts_any": True,
             "check_ts_relative_imports": True,
+            "check_godot_res_paths": True,
             "check_doc_code_paths": True,
         },
         "hooks": {
@@ -359,6 +380,19 @@ def outline_file(path: pathlib.Path, repo: pathlib.Path) -> str:
         for i, ln in enumerate(lines, 1):
             if pat.match(ln):
                 items.append(f"- L{i} `{ln.strip()[:110]}`")
+    elif suffix == ".gd":
+        gd_pat = re.compile(
+            r"^(?:class_name|extends|signal|enum|const|static\s+func|func|class|@export(?:_\w+)?\s+var|@onready\s+var)\b"
+        )
+        for i, ln in enumerate(lines, 1):
+            s = ln.strip()
+            if gd_pat.match(s):
+                items.append(f"- L{i} `{s[:110]}`")
+    elif suffix in {".tscn", ".tres"}:
+        for i, ln in enumerate(lines, 1):
+            s = ln.strip()
+            if s.startswith(("[gd_scene", "[gd_resource", "[ext_resource", "[node ", "[connection ", "script = ExtResource")):
+                items.append(f"- L{i} `{s[:120]}`")
     elif suffix == ".md":
         for i, ln in enumerate(lines, 1):
             if ln.startswith("#"):
@@ -396,6 +430,7 @@ def build_repo_map(repo: pathlib.Path, cfg: dict[str, Any]) -> str:
                 "pyproject.toml",
                 "Cargo.toml",
                 "go.mod",
+                "project.godot",
                 "Makefile",
                 "AGENTS.md",
                 "CLAUDE.md",
@@ -544,8 +579,10 @@ def build_design_bundle(
     target_files: list[str] | None = None,
     spec: str = "",
     max_chars: int = 36000,
+    include_bodies: bool = True,
+    max_body_lines: int = 250,
 ) -> str:
-    """One-shot concurrent bundle: ctx + design_preflight.py + freeze_signatures.py."""
+    """One-shot concurrent bundle: ctx + design_preflight + freeze_signatures + core full bodies + recent git log."""
     t0 = time.monotonic()
     cfg = load_devkit_config(repo)
     explicit = [f.strip().lstrip("/") for f in (target_files or []) if f.strip()]
@@ -573,23 +610,65 @@ def build_design_bundle(
         r = run_bundled_script("freeze", ["--repo", str(repo), "--files", *freeze_targets[:20]], cwd=repo, timeout=45)
         return (r.stdout or r.stderr or "").strip()
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:
+    def _run_git_log() -> str:
+        if not (repo / ".git").exists():
+            return ""
+        try:
+            r = subprocess.run(
+                ["git", "log", "-n", "5", "--oneline"],
+                cwd=str(repo),
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if r.returncode == 0 and r.stdout.strip():
+                return "## Recent Commits\n```\n" + r.stdout.strip() + "\n```"
+        except Exception:
+            pass
+        return ""
+
+    def _collect_bodies() -> str:
+        if not include_bodies or not candidate_files:
+            return ""
+        body_parts: list[str] = []
+        body_targets = [f for f in candidate_files if (repo / f).is_file()][:4]
+        for rel in body_targets:
+            fp = repo / rel
+            try:
+                lines = fp.read_text("utf-8", errors="ignore").splitlines()
+            except Exception:
+                continue
+            if not lines:
+                continue
+            shown = lines[:max_body_lines]
+            numbered = "\n".join(f"{i}: {ln}" for i, ln in enumerate(shown, 1))
+            suffix_note = f" (truncated at L{max_body_lines}/{len(lines)})" if len(lines) > max_body_lines else f" ({len(lines)} lines)"
+            body_parts.append(f"### {rel}{suffix_note}\n```\n{numbered}\n```")
+        if not body_parts:
+            return ""
+        return "## Core Target File Bodies\n" + "\n\n".join(body_parts)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
         fut_ctx = ex.submit(_run_ctx)
         fut_pre = ex.submit(_run_preflight)
         fut_frz = ex.submit(_run_freeze)
+        fut_git = ex.submit(_run_git_log)
         ctx_out = fut_ctx.result()
         pre_out = fut_pre.result()
         frz_out = fut_frz.result()
+        git_out = fut_git.result()
+    bodies_out = _collect_bodies()
 
     elapsed_ms = round((time.monotonic() - t0) * 1000, 1)
     sections = [
         f"# DEV-TURBO DESIGN BUNDLE (`{repo.name}`, {len(candidate_files)} targets, {elapsed_ms} ms)",
+        git_out,
         ctx_out,
+        bodies_out,
+        pre_out,
+        frz_out,
     ]
-    if pre_out:
-        sections.append(pre_out)
-    if frz_out:
-        sections.append(frz_out)
 
     joined = "\n\n".join(s for s in sections if s)
     if len(joined) > max_chars:
@@ -670,9 +749,10 @@ def _is_symbol_definition(line_body: str, symbol: str) -> bool:
     s = line_body.strip()
     patterns = (
         rf"^(?:async\s+)?def\s+{esc}\b",
-        rf"^class\s+{esc}\b",
+        rf"^class(?:_name)?\s+{esc}\b",
         rf"^(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function|class|interface|type|const|let|var|enum)\s+{esc}\b",
-        rf"^(?:func(?:\s*\([^)]*\))?|type)\s+{esc}\b",
+        rf"^(?:static\s+)?(?:func(?:\s*\([^)]*\))?|type|signal)\s+{esc}\b",
+        rf"^(?:@export(?:_\w+)?\s+|@onready\s+)?var\s+{esc}\b",
         rf"^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:fn|struct|enum|trait|type|const)\s+{esc}\b",
     )
     return any(re.search(pat, s) for pat in patterns)
@@ -997,6 +1077,8 @@ def run_verify(
     max_lines = int(guard_cfg.get("max_new_file_lines", 1000))
     forbid_any = bool(guard_cfg.get("forbid_ts_any", True))
     check_rel_imp = bool(guard_cfg.get("check_ts_relative_imports", True))
+    check_godot_res = bool(guard_cfg.get("check_godot_res_paths", True))
+    has_godot_project = (repo / "project.godot").is_file()
     baseline_caps: dict[str, int] = {}
     base_rel = str(guard_cfg.get("monolith_baseline") or "").strip()
     if not strict_lines and base_rel and (repo / base_rel).is_file():
@@ -1012,6 +1094,7 @@ def run_verify(
 
     py_files = [f for f in target_files if f.endswith(".py") and (repo / f).is_file()]
     ts_files = [f for f in target_files if f.endswith((".ts", ".tsx")) and (repo / f).is_file()]
+    gd_files = [f for f in target_files if f.endswith(".gd") and (repo / f).is_file()]
 
     issues: list[str] = []
     lane_results: dict[str, dict[str, Any]] = {}
@@ -1039,6 +1122,8 @@ def run_verify(
                             local_issues.append(f"{rel}:{i}: forbidden TypeScript 'any'")
                 if check_rel_imp:
                     local_issues.extend(_check_ts_relative_imports(repo, rel, txt))
+            if check_godot_res and rel.endswith((".gd", ".tscn", ".tres")) and (has_godot_project or rel.endswith(".gd")):
+                local_issues.extend(_check_godot_res_paths(repo, rel, txt))
         if py_files and lanes_cfg.get("ruff_undefined") and shutil.which("ruff"):
             cmd_str = str(lanes_cfg["ruff_undefined"]).format(py_files=" ".join(shlex.quote(f) for f in py_files))
             r = subprocess.run(cmd_str, shell=True, cwd=str(repo), capture_output=True, text=True, timeout=30)
@@ -1071,6 +1156,10 @@ def run_verify(
         should_tsc = run_tsc if run_tsc is not None else bool(ts_files and tsc_cmd)
         if should_tsc and tsc_cmd:
             futures["tsc"] = ex.submit(_lane_cmd, "tsc", tsc_cmd)
+        gd_cmd = str(lanes_cfg.get("godot") or "").strip()
+        if gd_files and gd_cmd:
+            gd_files_str = " ".join(shlex.quote(f) for f in gd_files)
+            futures["godot"] = ex.submit(_lane_cmd, "godot", gd_cmd.format(gd_files=gd_files_str))
         if with_seams:
             futures["seams"] = ex.submit(_run_seam_lane, repo, target_files, base_ref)
         for g_name, g_cmd in applicable_gates:
@@ -1144,12 +1233,13 @@ def main(argv: list[str] | None = None) -> int:
     p_ctx.add_argument("--files", nargs="*", default=[])
     p_ctx.add_argument("--max-chars", type=int, default=28000)
 
-    p_db = sub.add_parser("design-bundle", help="One-shot concurrent ctx + design_preflight + freeze_signatures")
+    p_db = sub.add_parser("design-bundle", help="One-shot concurrent ctx + bodies + design_preflight + freeze_signatures")
     p_db.add_argument("keywords", nargs="*")
     p_db.add_argument("--repo", default=".")
     p_db.add_argument("--files", nargs="*", default=[])
     p_db.add_argument("--spec", default="")
     p_db.add_argument("--max-chars", type=int, default=36000)
+    p_db.add_argument("--no-bodies", action="store_true", help="Omit full target file bodies (outlines only)")
 
     p_pre = sub.add_parser("preflight", help="Run bundled design_preflight.py directly without staging")
     p_pre.add_argument("--repo", default=".")
@@ -1246,6 +1336,7 @@ def main(argv: list[str] | None = None) -> int:
                 target_files=args.files,
                 spec=args.spec,
                 max_chars=args.max_chars,
+                include_bodies=not args.no_bodies,
             )
         )
         return 0

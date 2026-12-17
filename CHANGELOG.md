@@ -15,6 +15,10 @@ All notable changes to `gemini-desktop-devkit` are documented in this file.
   - Converted all 8 synchronous `@mcp.tool` handlers in `dev_turbo_mcp.py` to `async def` + `asyncio.to_thread`, added `strict_lines` / `with_seams` pass-through to `dev_fast_verify`, and shared a single `httpx.AsyncClient` across concurrent swarm workers.
 - **Skill Fast-Path Routing & S/M/L Tiering (`skills/*/SKILL.md`)**:
   - Updated `fast-file-ops`, `design-fast`, `ponytail-review`, `run-workflow`, and `antigravity-swarm` to prefer single-command `dev_turbo.py` invocations first (falling back to `get_skill_resources` only when `dev_turbo.py` is absent), and added S-tier (`<= 3` files) fast-track rules skipping heavy ceremony.
+- **Godot 4 Native Support, Full-Body Design Bundle & Skill De-noising (`engine/dev_turbo.py`, `engine/patch_engine.py`, `installer/gemini_devkit_setup.py`, `skills/`)**:
+  - Added native `.gd` (`class_name`, `extends`, `signal`, `enum`, `const`, `@export`/`@onready`, `func`) and `.tscn`/`.tres` (`[gd_scene]`, `[ext_resource]`, `[node]`, `[connection]`) outlining, GDScript `[DEF]`/`[CALL]` symbol tracing, `.godot`/`.import` default ignores, `BROKEN_GODOT_RES_PATH` static verification (both in `verify` and `patch_engine` post-write diagnostics), optional `verify_lanes.godot` (`gdlint`), and `project.godot` auto-detection in `init-config`.
+  - Upgraded `design-bundle` to inline full numbered bodies of up to 4 core target files (`<= 250L` each, opt-out via `--no-bodies`) and recent `git log -n 5 --oneline` so the LLM reasons over real implementation rather than guessing from outlines.
+  - Moved Web/ORM/React-specific rules out of `design-fast/SKILL.md` into on-demand `references/web-fullstack-rules.md` and added lightweight Think-Before-Edit guardrails to `design-fast` and `ponytail`.
 
 ## [1.5.0] - 2026-12-14
 
